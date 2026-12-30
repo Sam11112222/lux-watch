@@ -24,3 +24,7 @@ libs/
 
 # Local release output
 dist/
+
+# Compiled APK in repo (exception)
+!apk/
+!apk/*.apk

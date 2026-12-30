@@ -16,7 +16,9 @@
 
 ## 安装
 
-从 [Releases](https://github.com/Sam11112222/lux-watch/releases) 下载 `MuseWatchX2.apk`，用无线 ADB 安装：
+**下载已编译 APK**：[apk/MuseWatchX2.apk](https://github.com/Sam11112222/lux-watch/raw/main/apk/MuseWatchX2.apk)（约 33MB，SHA256 `c567acb242d84115950595afaebe49e617c6c3cf51afa2cdcf59702527fb25f2`）。GitHub 版不预置任何 API Key，自定义 API 的 Key 请使用者自己填。
+
+下载后用无线 ADB 安装：
 
 1. 手表开启开发者选项 → 无线调试，记下 IP、连接端口，以及「使用配对码配对设备」的配对端口和配对码；手表与电脑连同一 Wi-Fi。
 2. 电脑执行：
