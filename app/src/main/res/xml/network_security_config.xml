@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Custom API backend may be a user-entered http:// LAN address
+     (e.g. http://192.168.31.141:8080/v1). Android network security config
+     cannot whitelist arbitrary private IP ranges or user-typed hosts, so
+     cleartext is permitted at base level; the Muse backend itself only
+     ever uses https/wss endpoints from pairing. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,11 +1,8 @@
 package com.luxwatch.gadget
 
 import android.Manifest
-import android.app.RemoteInput
-import androidx.wear.input.RemoteInputIntentHelper
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -35,6 +32,12 @@ import com.luxwatch.gadget.ui.TalkUi
 import com.luxwatch.gadget.ui.TokenActions
 import com.luxwatch.gadget.ui.TokenScreen
 import com.luxwatch.gadget.ui.TokenUi
+import com.luxwatch.gadget.ui.CustomApiActions
+import com.luxwatch.gadget.ui.CustomApiScreen
+import com.luxwatch.gadget.ui.CustomField
+import com.luxwatch.gadget.ui.TextInputScreen
+import com.luxwatch.gadget.ui.valueOf
+import com.luxwatch.gadget.ui.with
 import com.luxwatch.gadget.pairing.TokenTransfer
 import com.luxwatch.gadget.voice.Endpointer
 import kotlinx.coroutines.CancellationException
@@ -51,17 +54,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SDK_TOKEN = "sdk_token"
 
-        /** Start listening as soon as Lux opens (watch face, tile, complication). */
         const val EXTRA_TALK = "talk"
-
-        /** Start a live call as soon as Lux opens (a double tap on the watch face). */
         const val EXTRA_CALL = "call"
-
-        /** Opened from the Lux watch face: go back to it after the reply. */
-        const val EXTRA_FROM_FACE = "from_face"
-
-        private const val RETURN_TO_FACE_MS = 3_000L
-        private const val KEY_TOKEN_INPUT = "sdk_token"
         private const val AVATAR_REQUEST =
             "Please put your avatar on my watch: use this watch's avatar.set_clips command with your " +
                 "avatar video clips (idle, plus any of listening, thinking, speaking, happy and error that " +
@@ -74,9 +68,6 @@ class MainActivity : ComponentActivity() {
         /** Muse stops listening to a voice note after 15 s, so stop and send there. */
         private const val MAX_RECORD_MS = VoiceNote.MAX_SECONDS * 1000L
         private const val ERROR_SHOW_MS = 4_000L
-        private const val PREF_READ_ALOUD = "read_aloud"
-        /** The longest the reading time before going back to the face gets. */
-        private const val MAX_READING_MS = 30_000L
         private const val MAX_CHAT_LINES = 40
         /** How long a picture from Muse stays up unless tapped away. */
         private const val PICTURE_SHOW_MS = 60_000L
@@ -84,7 +75,6 @@ class MainActivity : ComponentActivity() {
         private const val TOKEN_WAIT_MS = 5 * 60_000L
     }
 
-    private lateinit var tts: LuxTts
     private lateinit var storage: GadgetStorage
     private lateinit var connection: GadgetConnection
     private lateinit var backend: MuseLuxBackend
@@ -113,15 +103,20 @@ class MainActivity : ComponentActivity() {
     private var happyAt by mutableLongStateOf(0L)
     private var museMessages by mutableStateOf(false)
     private var ownChat by mutableStateOf(false)
-    /** Settings → Read replies aloud: off, replies are a chat to read; calls always talk. */
-    @Volatile private var readAloudState = false
-    private var readAloud: Boolean
-        get() = readAloudState
-        set(value) {
-            readAloudState = value
-            readAloudShown = value
-        }
-    private var readAloudShown by mutableStateOf(false)
+    /** Backend: false = Muse, true = custom OpenAI-compatible API. */
+    private var customBackend by mutableStateOf(false)
+    private var customConfig by mutableStateOf(CustomApiConfig())
+    private var showCustomSettings by mutableStateOf(false)
+    private var editingField by mutableStateOf<CustomField?>(null)
+    private var customTestResult by mutableStateOf<String?>(null)
+    private var customTesting by mutableStateOf(false)
+    /** Recent custom-API turns (role to content), newest last. */
+    private val customContext = ArrayList<Pair<String, String>>()
+    /** Prompt override while waiting for a cold local model. */
+    private var waitingNote by mutableStateOf<String?>(null)
+    private enum class TextInputKind { CHAT, TOKEN }
+    private var textInput by mutableStateOf<TextInputKind?>(null)
+    private var textInputNote by mutableStateOf<String?>(null)
     /** A live call is on (connecting, listening or Muse speaking). */
     private var inCall by mutableStateOf(false)
     private var luxCall: LuxCall? = null
@@ -130,11 +125,6 @@ class MainActivity : ComponentActivity() {
     private var callJob: Job? = null
     private var showTalk by mutableStateOf(0)
     private var history by mutableStateOf<List<ConversationLog.Entry>>(emptyList())
-    private var volume by mutableStateOf(0)
-    private var maxVolume by mutableStateOf(15)
-    private var volumeShownAt by mutableLongStateOf(0L)
-    private var voiceLabel by mutableStateOf("Default")
-    private var speechRate by mutableStateOf(1f)
     private lateinit var avatars: List<AvatarArt>
     private var avatar by mutableStateOf<AvatarArt?>(null)
     /** A picture from Muse on screen (display.draw_file / draw_url), with its caption. */
@@ -152,14 +142,12 @@ class MainActivity : ComponentActivity() {
     private var autoStop: Job? = null
     private var turn: Job? = null
     private var clearError: Job? = null
-    private var returnToFace: Job? = null
-    private var fromFace = false
 
     private val stateListener: (GadgetConnection.State) -> Unit = { state -> runOnUiThread { linkState = state } }
     private val unpairedListener: () -> Unit = {
         runOnUiThread {
             paired = false
-            unpairedNote = "Muse no longer knows this watch"
+            unpairedNote = "Muse 已不认这块手表，请重新配对"
             requestPairing()
         }
     }
@@ -169,22 +157,9 @@ class MainActivity : ComponentActivity() {
 
     private val micPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (!granted) showError("Microphone permission needed")
+            if (!granted) showError("需要麦克风权限")
             else if (pendingCall) startCall() else startListening()
             pendingCall = false
-        }
-
-    private val tokenInputLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val text = result.data?.let { RemoteInput.getResultsFromIntent(it) }
-                ?.getCharSequence(KEY_TOKEN_INPUT)?.toString() ?: return@registerForActivityResult
-            val token = SdkToken.find(text)
-            if (token == null) {
-                tokenNote = "That isn't an SDK token \u2014 copy it again from gadgets.muse.ai"
-                showError("Not a valid SDK token")
-            } else {
-                applySdkToken(token)
-            }
         }
 
     private val tokenPermissionLauncher =
@@ -192,7 +167,7 @@ class MainActivity : ComponentActivity() {
             if (results.values.all { it }) {
                 startTokenReceiver()
             } else {
-                tokenUi = TokenUi(TokenUi.Stage.WAITING, note = "Needs Bluetooth permission: type it instead")
+                tokenUi = TokenUi(TokenUi.Stage.WAITING, note = "需要蓝牙权限，也可以手动输入")
             }
         }
 
@@ -221,16 +196,16 @@ class MainActivity : ComponentActivity() {
                 haptics.reply()
             },
             onInvalid = {
-                tokenUi = TokenUi(TokenUi.Stage.WAITING, note = "That didn't come through: send it again")
+                tokenUi = TokenUi(TokenUi.Stage.WAITING, note = "没收到，请再发一次")
             },
-            onError = { message -> tokenUi = tokenUi?.copy(note = "$message: type it instead") },
+            onError = { message -> tokenUi = tokenUi?.copy(note = "$message，也可以手动输入") },
         )
         try {
             r.start()
             tokenReceiver = r
         } catch (e: Exception) {
             r.stop()
-            tokenUi = tokenUi?.copy(note = "${e.message ?: "Bluetooth error"}: type it instead")
+            tokenUi = tokenUi?.copy(note = "${e.message ?: "蓝牙出错"}，也可以手动输入")
         }
     }
 
@@ -264,13 +239,20 @@ class MainActivity : ComponentActivity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    /** Asks for the SDK token on the watch: type it, or paste it with the phone's keyboard. */
+    /** Manual SDK token entry with the watch keyboard. */
     private fun requestTokenInput() {
-        val input = RemoteInput.Builder(KEY_TOKEN_INPUT).setLabel("SDK token (mgst_\u2026)").build()
-        val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
-        RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(input))
-        RemoteInputIntentHelper.putTitleExtra(intent, "Paste your SDK token")
-        tokenInputLauncher.launch(intent)
+        textInputNote = null
+        textInput = TextInputKind.TOKEN
+    }
+
+    private fun submitTokenText(text: String) {
+        val token = SdkToken.find(text)
+        if (token == null) {
+            textInputNote = "这不是有效的 SDK token，请从 gadgets.muse.ai 重新复制"
+            return
+        }
+        textInput = null
+        applySdkToken(token)
     }
 
     private val blePermissionLauncher =
@@ -278,17 +260,15 @@ class MainActivity : ComponentActivity() {
             if (results.values.all { it }) {
                 startPairingServer()
             } else {
-                pairingError = "Can't pair: Bluetooth permission denied. " +
-                    "Allow Nearby devices for Lux Watch in Settings, then reopen."
+                pairingError = "无法配对：蓝牙权限被拒绝。请在手表设置里允许本应用的蓝牙/附近设备权限后重开"
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = LuxTts(this)
-        speechRate = tts.rate
-        tts.onReady = { voiceLabel = tts.voiceLabel }
         storage = LuxRuntime.storage(this)
+        customBackend = storage.customBackend
+        customConfig = storage.customConfig
         connection = LuxRuntime.connection(this)
         haptics = Haptics(this)
         hapticsOn = haptics.enabled
@@ -296,7 +276,6 @@ class MainActivity : ComponentActivity() {
         avatars = AvatarCatalog.all(this)
         museMessages = LuxRuntime.stayConnected(this)
         ownChat = storage.ownChat
-        readAloud = prefs.getBoolean(PREF_READ_ALOUD, false)
         // Muse's messages arrive as notifications while Lux isn't open.
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -306,12 +285,11 @@ class MainActivity : ComponentActivity() {
         }
         avatar = AvatarCatalog.byName(this, prefs.getString("avatar", null))
         backend = MuseLuxBackend(
-            connection, tts,
+            connection,
             onStatus = { s -> runOnUiThread { onStatus(s) } },
             onHeard = { h -> runOnUiThread { heard = h } },
             onReply = { r, final -> runOnUiThread { onReply(r, final) } },
             onError = { e -> runOnUiThread { showError(e) } },
-            readAloud = { readAloud },
         )
         consumeSdkTokenExtra(intent)
         linkState = connection.state
@@ -326,7 +304,66 @@ class MainActivity : ComponentActivity() {
                 val shown = picture
                 BackHandler(enabled = token != null) { closeTokenScreen() }
                 BackHandler(enabled = shown != null) { closePicture() }
-                if (shown != null) {
+                BackHandler(enabled = textInput != null) { textInput = null }
+                BackHandler(enabled = showCustomSettings && editingField == null) { showCustomSettings = false }
+                BackHandler(enabled = editingField != null) { editingField = null }
+                val field = editingField
+                if (field != null) {
+                    TextInputScreen(
+                        title = field.title,
+                        hint = field.hint,
+                        initial = customConfig.valueOf(field),
+                        password = field.password,
+                        submitLabel = "保存",
+                        onSubmit = { value ->
+                            customConfig = customConfig.with(field, value)
+                            storage.customConfig = customConfig
+                            customTestResult = null
+                            editingField = null
+                        },
+                        onClose = { editingField = null },
+                    )
+                } else if (showCustomSettings) {
+                    CustomApiScreen(
+                        config = customConfig,
+                        testResult = customTestResult,
+                        testing = customTesting,
+                        actions = CustomApiActions(
+                            onEdit = { editingField = it },
+                            onNotebookPreset = {
+                                customConfig = customConfig.copy(
+                                    baseUrl = "http://192.168.31.141:8080/v1",
+                                    model = "qwen4-35b-a3b-abliterated-ud-q4_k_m",
+                                )
+                                storage.customConfig = customConfig
+                                customTestResult = "已填入笔记本地址和模型，请再填 API Key"
+                            },
+                            onTest = ::testCustomApi,
+                            onClose = { showCustomSettings = false },
+                        ),
+                    )
+                } else if (textInput == TextInputKind.TOKEN) {
+                    TextInputScreen(
+                        title = "SDK token",
+                        hint = "mgst_…",
+                        submitLabel = "保存",
+                        note = textInputNote,
+                        onSubmit = ::submitTokenText,
+                        onClose = { textInput = null },
+                    )
+                } else if (textInput == TextInputKind.CHAT) {
+                    TextInputScreen(
+                        title = "文字输入",
+                        hint = "输入想说的话",
+                        submitLabel = "发送",
+                        note = textInputNote,
+                        onSubmit = { text ->
+                            textInput = null
+                            if (text.isNotBlank()) sendText(text)
+                        },
+                        onClose = { textInput = null },
+                    )
+                } else if (shown != null) {
                     com.luxwatch.gadget.ui.PictureScreen(shown.first, shown.second, onClose = ::closePicture)
                 } else if (token != null) {
                     TokenScreen(
@@ -351,38 +388,19 @@ class MainActivity : ComponentActivity() {
                         tokenNeedsRepair = tokenNeedsRepair,
                         haptics = hapticsOn,
                         version = appVersion,
-                        volume = volume,
-                        maxVolume = maxVolume,
                         avatarName = avatar?.name ?: "",
                         canChangeAvatar = avatars.size > 1,
                         museMessages = museMessages,
                         ownChat = ownChat,
-                        readAloud = readAloudShown,
-                        voice = voiceLabel,
-                        speechRate = speechRate,
+                        customBackend = customBackend,
+                        customSummary = customSummary(),
                     ),
                     actions = SettingsActions(
                         onReconnect = ::reconnect,
-                        onVolumeDown = { adjustVolume(AudioManager.ADJUST_LOWER) },
-                        onVolumeUp = { adjustVolume(AudioManager.ADJUST_RAISE) },
                         onHaptics = { on -> haptics.enabled = on; hapticsOn = on },
                         onRepair = ::repair,
                         onSetToken = ::openTokenScreen,
                         onGetAvatar = ::askMuseForAvatar,
-                        onNextVoice = {
-                            tts.nextVoice()
-                            voiceLabel = tts.voiceLabel
-                            sampleVoice()
-                        },
-                        onSpeechRate = { r ->
-                            tts.rate = r
-                            speechRate = tts.rate
-                            sampleVoice()
-                        },
-                        onReadAloud = { on ->
-                            readAloud = on
-                            prefs.edit().putBoolean(PREF_READ_ALOUD, on).apply()
-                        },
                         onOwnChat = { on ->
                             storage.ownChat = on
                             ownChat = on
@@ -396,26 +414,32 @@ class MainActivity : ComponentActivity() {
                             avatar = next
                             prefs.edit().putString("avatar", next.name).apply()
                         },
+                        onToggleBackend = { custom ->
+                            customBackend = custom
+                            storage.customBackend = custom
+                            clearMessages()
+                            showTalk++
+                        },
+                        onCustomSettings = { showCustomSettings = true },
                     ),
                     level = { capture?.level ?: luxCall?.level ?: 0f },
                     happyAt = { happyAt },
                     onTap = ::onTap,
                     // Double tap to call, only when a single tap would start a voice message.
-                    onDoubleTap = if (paired && status == TalkStatus.IDLE && !inCall) ::startCall else null,
+                    onDoubleTap = if (!customBackend && paired && status == TalkStatus.IDLE && !inCall) ::startCall else null,
                     showTalk = showTalk,
-                    onVolume = { step ->
-                        adjustVolume(if (step > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER)
-                    },
-                    onReading = ::keepReply,
                     history = history,
                     onClearHistory = { LuxRuntime.history(this).clear() },
                     onPageChanged = ::onPageChanged,
-                    volumeShownAt = volumeShownAt,
+                    onTextInput = {
+                        textInputNote = null
+                        textInput = TextInputKind.CHAT
+                    },
                 )
             }
         }
         // Start BLE pairing advertisement if not paired yet; otherwise onResume connects.
-        if (!connection.isPaired) requestPairing()
+        if (!connection.isPaired && !customBackend) requestPairing()
         if (savedInstanceState == null) handleLaunch(intent)
     }
 
@@ -423,7 +447,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         LuxRuntime.markUsed()
         LuxRuntime.warmUp(this)
-        readVolume()
         LuxRuntime.onMessage = messageListener
         LuxRuntime.onImage = imageListener
         LuxRuntime.onAvatarsChanged = avatarsListener
@@ -440,27 +463,16 @@ class MainActivity : ComponentActivity() {
         avatar = AvatarCatalog.byName(this, getSharedPreferences("lux_prefs", MODE_PRIVATE).getString("avatar", null))
     }
 
-    /** The user is paging through the reply with the bezel: keep it up, and stay on Lux. */
-    private fun keepReply() {
-        returnToFace?.cancel()
-    }
-
-    /** Lets the voice or speed just chosen be heard (only when Lux isn't busy). */
-    private fun sampleVoice() {
-        if (status != TalkStatus.IDLE) return
-        scope.launch { tts.speak("Hi, this is how I sound.") }
-    }
-
     /** Settings → Get my avatar: asks Muse to send its clips with avatar.set_clips. */
     private fun askMuseForAvatar() {
         if (!paired) {
-            showError("Pair with Muse first")
+            showError("请先和 Muse 配对")
             return
         }
         if (status != TalkStatus.IDLE) return
         showTalk++
         clearMessages()
-        heard = "Send me your avatar"
+        heard = "把你的头像发到手表"
         status = TalkStatus.THINKING
         val asked = SystemClock.elapsedRealtime()
         turn = scope.launch {
@@ -471,7 +483,7 @@ class MainActivity : ComponentActivity() {
                 throw e
             } catch (e: Exception) {
                 status = TalkStatus.IDLE
-                showError("Can't reach Muse")
+                showError("连不上 Muse")
                 return@launch
             }
             status = TalkStatus.IDLE
@@ -481,15 +493,15 @@ class MainActivity : ComponentActivity() {
             val found = AvatarLinks.parse(answer)
             when {
                 // Muse called avatar.set_clips during the turn: the import is already under way.
-                LuxRuntime.avatarImportAt > asked -> reply = "Getting your avatar\u2026"
+                LuxRuntime.avatarImportAt > asked -> reply = "正在获取头像…"
                 // Muse sent the links as text instead: import them here.
                 found != null -> {
-                    reply = "Getting your avatar\u2026"
+                    reply = "正在获取头像…"
                     try {
-                        LuxRuntime.commands(this@MainActivity).importAvatar(found.name ?: "My Muse", found.clips)
+                        LuxRuntime.commands(this@MainActivity).importAvatar(found.name ?: "我的 Muse", found.clips)
                     } catch (e: ClipImporter.ImportError) {
                         reply = null
-                        showError(e.message ?: "Couldn't download the clips")
+                        showError(e.message ?: "头像下载失败")
                     }
                 }
                 else -> reply = answer.ifBlank { null }
@@ -506,13 +518,12 @@ class MainActivity : ComponentActivity() {
         if (log.onChange === historyListener) log.onChange = null
     }
 
-    private val messageListener: (String, String, Boolean) -> Boolean = ::showMuseMessage
+    private val messageListener: (String, String) -> Boolean = ::showMuseMessage
 
     private val imageListener: (android.graphics.Bitmap, String?) -> Boolean = { bitmap, caption ->
         if (tokenUi != null) {
             false // busy with the token screen: it goes to a notification
         } else {
-            returnToFace?.cancel()
             picture = bitmap.asImageBitmap() to caption
             haptics.reply()
             clearPicture?.cancel()
@@ -529,27 +540,15 @@ class MainActivity : ComponentActivity() {
         picture = null
     }
 
-    /** A message from Muse while Lux is on screen: show it as Lux's reply, and speak it. */
-    private fun showMuseMessage(title: String, text: String, speak: Boolean): Boolean {
-        if (status != TalkStatus.IDLE) return false // mid-talk: it goes to a notification
+    /** A message from Muse while the app is on screen: show it as text. */
+    private fun showMuseMessage(title: String, text: String): Boolean {
+        if (status != TalkStatus.IDLE) return false
         clearMessages()
-        returnToFace?.cancel()
         reply = text
-        replyFrom = title.takeIf { it != "Lux" }
+        replyFrom = title.takeIf { it != "Muse" }
         happyAt = SystemClock.elapsedRealtime()
         haptics.reply()
-        if (speak && readAloud) {
-            scope.launch {
-                onStatus(TalkStatus.SPEAKING)
-                try {
-                    tts.speak(text)
-                } finally {
-                    onStatus(TalkStatus.IDLE)
-                }
-            }
-        } else {
-            onStatus(TalkStatus.IDLE)
-        }
+        onStatus(TalkStatus.IDLE)
         return true
     }
 
@@ -568,45 +567,22 @@ class MainActivity : ComponentActivity() {
         LuxRuntime.coolDown(this)
     }
 
-    /** One tap from the watch face, tile or complication: open listening. */
     private fun handleLaunch(intent: Intent) {
-        if (intent.getBooleanExtra(EXTRA_FROM_FACE, false)) fromFace = true
         val call = intent.getBooleanExtra(EXTRA_CALL, false)
         if (!call && !intent.getBooleanExtra(EXTRA_TALK, false)) return
         intent.removeExtra(EXTRA_TALK)
         intent.removeExtra(EXTRA_CALL)
-        intent.removeExtra(EXTRA_FROM_FACE)
-        if (!paired) return
-        returnToFace?.cancel()
-        if (call) {
-            if (inCall) return
-            if (status == TalkStatus.SPEAKING) backend.stopSpeaking()
-            if (status == TalkStatus.IDLE || status == TalkStatus.SPEAKING) startCall()
+        if (customBackend) {
+            if (status == TalkStatus.IDLE) startListening()
             return
         }
-        when (status) {
-            TalkStatus.IDLE -> startListening()
-            TalkStatus.SPEAKING -> {
-                tts.stop()
-                startListening()
-            }
-            else -> {} // already listening or thinking: just show it
+        if (!paired) return
+        if (call) {
+            if (inCall) return
+            if (status == TalkStatus.IDLE) startCall()
+            return
         }
-    }
-
-    /** After a talk that started on the watch face, go back to the face. */
-    private fun scheduleReturnToFace() {
-        if (!fromFace) return
-        returnToFace?.cancel()
-        // Time to read the reply (about 15 characters a second); scrolling or a tap keeps it up.
-        val reading = (reply?.length ?: 0) * 1000L / 15
-        returnToFace = scope.launch {
-            delay((RETURN_TO_FACE_MS + reading).coerceAtMost(MAX_READING_MS))
-            if (status == TalkStatus.IDLE && capture == null) {
-                fromFace = false
-                moveTaskToBack(true)
-            }
-        }
+        if (status == TalkStatus.IDLE) startListening()
     }
 
     // ---- talk page ----
@@ -630,17 +606,20 @@ class MainActivity : ComponentActivity() {
         val mode = avatarMode()
         val prompt = when {
             error != null -> error!!
-            !paired -> "Not paired yet"
-            inCall && status == TalkStatus.THINKING -> "Calling Muse\u2026"
-            inCall && status == TalkStatus.SPEAKING -> "Tap to interrupt"
-            inCall -> "On a call \u00b7 tap to hang up"
-            status == TalkStatus.LISTENING -> "Listening\u2026"
-            status == TalkStatus.THINKING -> "Thinking\u2026"
-            link is GadgetConnection.State.Connecting -> "Connecting to Muse\u2026"
-            link is GadgetConnection.State.Failed -> "Muse offline \u2014 swipe for settings"
-            else -> "Tap to talk \u00b7 double-tap to call"
+            waitingNote != null -> waitingNote!!
+            customBackend && !customConfig.isComplete -> "自定义 API 未配置，左滑到设置填写"
+            !customBackend && !paired -> "还没配对"
+            inCall && status == TalkStatus.THINKING -> "正在接通 Muse…"
+            inCall && status == TalkStatus.SPEAKING -> "点按打断"
+            inCall -> "通话中 · 点按挂断"
+            status == TalkStatus.LISTENING -> "正在听…"
+            status == TalkStatus.THINKING -> "正在思考…"
+            !customBackend && link is GadgetConnection.State.Connecting -> "正在连接 Muse…"
+            !customBackend && link is GadgetConnection.State.Failed -> "Muse 离线，左滑看设置"
+            customBackend -> "点按说话 · 或用文字输入"
+            else -> "点按说话 · 双击通话"
         }
-        val notes = if (paired) emptyList() else listOfNotNull(unpairedNote, "Add me in the Muse app", tokenNote, pairingError)
+        val notes = if (customBackend || paired) emptyList() else listOfNotNull(unpairedNote, "在手机 Muse 应用里添加这块手表", tokenNote, pairingError)
         // Replies show as Muse writes them (and, on a call, as it says them).
         val chat = pastChat + listOfNotNull(
             heard?.let { ChatLine(you = true, text = it) },
@@ -653,22 +632,24 @@ class MainActivity : ComponentActivity() {
             notes = notes,
             isError = error != null,
             chat = chat,
+            backendLabel = if (customBackend) "自定义 Qwen" else "Muse",
         )
     }
 
     private fun onTap() {
-        returnToFace?.cancel()
         when {
-            !paired -> if (pairingServer == null) requestPairing()
+            customBackend && !customConfig.isComplete -> showCustomSettings = true
+            !customBackend && !paired -> if (pairingServer == null) requestPairing()
             inCall && status == TalkStatus.SPEAKING -> luxCall?.interrupt()
             inCall -> hangUp()
             status == TalkStatus.IDLE -> startListening()
             status == TalkStatus.LISTENING -> stopListeningAndSend()
-            status == TalkStatus.SPEAKING -> backend.stopSpeaking()
             status == TalkStatus.THINKING -> {
                 turn?.cancel()
+                waitingNote = null
                 status = TalkStatus.IDLE
             }
+            else -> {}
         }
     }
 
@@ -712,7 +693,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 "hung_up"
             } catch (e: Exception) {
-                showError(if (e is IllegalStateException) e.message ?: "Call failed" else "Call failed")
+                showError(if (e is IllegalStateException) e.message ?: "通话失败" else "通话失败")
                 null
             }
             inCall = false
@@ -722,8 +703,7 @@ class MainActivity : ComponentActivity() {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             haptics.send()
             reply?.let { LuxRuntime.history(this@MainActivity).add(ConversationLog.Entry(System.currentTimeMillis(), heard, it)) }
-            if (ended == "idle_timeout") showError("Call ended: nobody talking")
-            scheduleReturnToFace()
+            if (ended == "idle_timeout") showError("通话结束：没人说话")
         }
     }
 
@@ -741,7 +721,7 @@ class MainActivity : ComponentActivity() {
         }
         val cap = AudioCapture()
         if (!cap.start()) {
-            showError("Microphone unavailable")
+            showError("麦克风不可用")
             return
         }
         capture = cap
@@ -764,7 +744,7 @@ class MainActivity : ComponentActivity() {
                         return@launch
                     }
                     decision == Endpointer.Decision.GIVE_UP -> {
-                        cancelListening("Didn't hear anything")
+                        cancelListening("没听到声音")
                         return@launch
                     }
                 }
@@ -778,8 +758,6 @@ class MainActivity : ComponentActivity() {
      */
     private fun onPageChanged(page: Int) {
         if (page == 0) return
-        returnToFace?.cancel()
-        fromFace = false
         autoStop?.cancel()
         val cap = capture ?: return
         capture = null
@@ -794,7 +772,6 @@ class MainActivity : ComponentActivity() {
         scope.launch(Dispatchers.IO) { cap.stop() }
         status = TalkStatus.IDLE
         showError(message)
-        scheduleReturnToFace()
     }
 
     private fun stopListeningAndSend() {
@@ -807,20 +784,111 @@ class MainActivity : ComponentActivity() {
             val audio = withContext(Dispatchers.IO) { cap.stop() }
             if (VoiceNote.durationMs(audio, AudioCapture.SAMPLE_RATE) < VoiceNote.MIN_MS) {
                 status = TalkStatus.IDLE
-                showError("Didn't catch that")
-                scheduleReturnToFace()
+                showError("没听清，再说一次")
                 return@launch
             }
-            backend.voiceTurn(audio)
+            if (customBackend) {
+                waitingNote = "正在转写语音…"
+                val text = try {
+                    CustomApiClient(customConfig).transcribe(audio)
+                } catch (e: Exception) {
+                    waitingNote = null
+                    status = TalkStatus.IDLE
+                    textInputNote = (e as? CustomApiError)?.message ?: "语音转写失败，可以改用文字输入"
+                    textInput = TextInputKind.CHAT
+                    return@launch
+                }
+                waitingNote = null
+                sendCustomText(text)
+            } else {
+                backend.voiceTurn(audio)
+            }
+        }
+    }
+
+    /** Text input fallback / typed message, routed to the current backend. */
+    private fun sendText(text: String) {
+        if (status != TalkStatus.IDLE) return
+        clearMessages()
+        heard = text
+        status = TalkStatus.THINKING
+        turn = scope.launch {
+            if (customBackend) sendCustomText(text, alreadyShown = true)
+            else backend.textTurn(text)
+        }
+    }
+
+    /** One custom-API turn: SSE-streamed text reply, recent context included. */
+    private suspend fun sendCustomText(text: String, alreadyShown: Boolean = false) {
+        if (!alreadyShown) {
+            clearMessages()
+            heard = text
+        }
+        status = TalkStatus.THINKING
+        val waking = scope.launch {
+            delay(8_000)
+            if (reply == null) waitingNote = "正在唤醒模型…首次可能要等约 20 秒"
+        }
+        try {
+            val messages = customContext.takeLast(12) + ("user" to text)
+            val full = CustomApiClient(customConfig).chat(messages) { soFar ->
+                runOnUiThread {
+                    if (reply == null) {
+                        happyAt = SystemClock.elapsedRealtime()
+                        haptics.reply()
+                    }
+                    waitingNote = null
+                    reply = soFar
+                }
+            }
+            waking.cancel()
+            waitingNote = null
+            if (full.isBlank()) {
+                showError("模型没有回复")
+            } else {
+                reply = full
+                customContext += "user" to text
+                customContext += "assistant" to full
+                while (customContext.size > 24) customContext.removeAt(0)
+                LuxRuntime.history(this).add(
+                    ConversationLog.Entry(System.currentTimeMillis(), text, full, "自定义 API"),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showError((e as? CustomApiError)?.message ?: "连不上自定义 API")
+        } finally {
+            waking.cancel()
+            waitingNote = null
+            status = TalkStatus.IDLE
+        }
+    }
+
+    private fun customSummary(): String = when {
+        customConfig.baseUrl.isBlank() -> "未配置，点按填写"
+        customConfig.model.isBlank() -> "${customConfig.baseUrl}（缺模型名）"
+        else -> "${customConfig.model} · ${customConfig.baseUrl}"
+    }
+
+    private fun testCustomApi() {
+        if (customTesting) return
+        customTesting = true
+        customTestResult = "正在测试，模型冷启动可能要等一会儿…"
+        scope.launch {
+            customTestResult = try {
+                CustomApiClient(customConfig).testConnection()
+            } catch (e: Exception) {
+                (e as? CustomApiError)?.message ?: "测试失败"
+            }
+            customTesting = false
         }
     }
 
     private fun onStatus(s: TalkStatus) {
         // A cancelled or finished turn returns to idle; keep listening state ours.
         if (status == TalkStatus.LISTENING && s == TalkStatus.IDLE) return
-        val turnEnded = s == TalkStatus.IDLE && status != TalkStatus.IDLE
         status = s
-        if (turnEnded) scheduleReturnToFace()
     }
 
     /** The reply so far while it streams in; [final] once, with all of it. */
@@ -831,7 +899,7 @@ class MainActivity : ComponentActivity() {
         }
         reply = text
         if (final) {
-            LuxRuntime.history(this).add(ConversationLog.Entry(System.currentTimeMillis(), heard ?: "(voice message)", text))
+            LuxRuntime.history(this).add(ConversationLog.Entry(System.currentTimeMillis(), heard ?: "（语音消息）", text, "Muse"))
         }
     }
 
@@ -891,21 +959,6 @@ class MainActivity : ComponentActivity() {
         requestPairing()
     }
 
-    /** One volume step with Lux's own feedback (ring + tick) instead of the system popup over the app. */
-    private fun adjustVolume(direction: Int) {
-        val audio = getSystemService(AudioManager::class.java) ?: return
-        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
-        readVolume()
-        volumeShownAt = SystemClock.elapsedRealtime()
-        haptics.tick()
-    }
-
-    private fun readVolume() {
-        val audio = getSystemService(AudioManager::class.java) ?: return
-        volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-    }
-
     /** Read once: it's a package manager call, too slow for every recomposition. */
     private val appVersion: String by lazy { versionName() }
 
@@ -913,11 +966,11 @@ class MainActivity : ComponentActivity() {
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
 
     private fun linkLabel(state: GadgetConnection.State): String = when (state) {
-        GadgetConnection.State.NotPaired -> "Not paired"
-        GadgetConnection.State.Disconnected -> "Offline \u2014 tap to connect"
-        GadgetConnection.State.Connecting -> "Connecting\u2026"
-        GadgetConnection.State.Ready -> "Connected"
-        is GadgetConnection.State.Failed -> "${state.message} \u2014 tap to retry".take(80)
+        GadgetConnection.State.NotPaired -> "未配对"
+        GadgetConnection.State.Disconnected -> "离线，点按连接"
+        GadgetConnection.State.Connecting -> "正在连接…"
+        GadgetConnection.State.Ready -> "已连接"
+        is GadgetConnection.State.Failed -> "连接失败，点按重试"
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -943,11 +996,11 @@ class MainActivity : ComponentActivity() {
         tokenSet = storage.sdkToken != null
         tokenNeedsRepair = storage.sdkTokenNeedsRepair
         if (token == null) {
-            tokenNote = if (tokenSet) "SDK token set" else "First set your SDK token: Settings \u2192 SDK token"
+            tokenNote = if (tokenSet) "SDK token 已设置" else "先设置 SDK token：左滑到设置"
             return
         }
         if (!SdkToken.isValid(token)) {
-            tokenNote = "That SDK token isn't valid — copy it again from gadgets.muse.ai"
+            tokenNote = "这个 SDK token 无效，请从 gadgets.muse.ai 重新复制"
             return
         }
         applySdkToken(token)
@@ -959,7 +1012,7 @@ class MainActivity : ComponentActivity() {
         tokenSet = true
         tokenNeedsRepair = storage.sdkTokenNeedsRepair
         // Muse records the token only when the watch pairs.
-        tokenNote = if (tokenNeedsRepair) "Token saved: pair again to use it" else "SDK token saved"
+        tokenNote = if (tokenNeedsRepair) "Token 已保存，重新配对后生效" else "SDK token 已保存"
         if (!connection.isPaired && pairingServer != null) {
             // Restart advertising so pairing_confirmed carries the token.
             pairingServer?.stop()
@@ -1021,8 +1074,9 @@ class MainActivity : ComponentActivity() {
                                 pairingServer?.stop()
                                 pairingServer = null
                             }
-                            happyAt = SystemClock.elapsedRealtime() // Lux celebrates
-                            tts.speak("Paired. Tap to talk to Lux.")
+                            happyAt = SystemClock.elapsedRealtime()
+                            reply = "配对成功，点按头像说话"
+                            haptics.reply()
                         }
                     }
 
@@ -1040,7 +1094,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             pairingServer?.stop()
             pairingServer = null
-            pairingError = "Can't pair: ${e.message ?: e.javaClass.simpleName}"
+            pairingError = "配对失败：${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -1052,7 +1106,6 @@ class MainActivity : ComponentActivity() {
         capture?.stop()
         pairingServer?.stop()
         tokenReceiver?.stop()
-        tts.shutdown()
         super.onDestroy()
     }
 }

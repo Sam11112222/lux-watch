@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,11 +41,8 @@ import androidx.wear.compose.foundation.ExperimentalWearFoundationApi
 import androidx.wear.compose.foundation.HierarchicalFocusCoordinator
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.rememberActiveFocusRequester
-import androidx.wear.compose.material.Button
-import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Chip
 import androidx.wear.compose.material.ChipDefaults
-import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.HorizontalPageIndicator
 import androidx.wear.compose.material.ListHeader
 import androidx.wear.compose.material.MaterialTheme
@@ -71,6 +67,7 @@ data class TalkUi(
     val isError: Boolean = false,
     /** This visit's conversation, oldest first; empty shows Lux large with the prompt. */
     val chat: List<ChatLine> = emptyList(),
+    val backendLabel: String = "Muse",
 )
 
 /** A line of the talk page's chat: what you said, or Lux's reply ([from]: a message from Muse). */
@@ -85,39 +82,30 @@ data class SettingsUi(
     val tokenNeedsRepair: Boolean = false,
     val haptics: Boolean,
     val version: String,
-    /** Media volume now and its maximum. */
-    val volume: Int = 0,
-    val maxVolume: Int = 15,
     val avatarName: String = "",
-    /** Reading voice ("2 of 5") and speed (1.0 = normal). */
-    val voice: String = "Default",
-    val speechRate: Float = 1f,
     /** Stay connected so Muse can send messages (watch.notify). */
     val museMessages: Boolean = false,
     val canChangeAvatar: Boolean = false,
     /** The watch's talks have their own chat in Muse. */
     val ownChat: Boolean = false,
-    /** Replies to voice messages are read out (else only shown). */
-    val readAloud: Boolean = false,
+    val customBackend: Boolean = false,
+    val customSummary: String = "未配置",
 )
 
 class SettingsActions(
     val onReconnect: () -> Unit,
-    val onVolumeDown: () -> Unit,
-    val onVolumeUp: () -> Unit,
     val onHaptics: (Boolean) -> Unit,
     val onRepair: () -> Unit,
     /** Opens the token screen: sent from the phone's browser, or typed. */
     val onSetToken: () -> Unit = {},
     val onMuseMessages: (Boolean) -> Unit = {},
-    val onNextVoice: () -> Unit = {},
-    val onSpeechRate: (Float) -> Unit = {},
     /** Asks Muse to send its own avatar clips (avatar.set_clips). */
     val onGetAvatar: () -> Unit = {},
     /** Switches to the next avatar in the catalog. */
     val onNextAvatar: () -> Unit = {},
     val onOwnChat: (Boolean) -> Unit = {},
-    val onReadAloud: (Boolean) -> Unit = {},
+    val onToggleBackend: (Boolean) -> Unit = {},
+    val onCustomSettings: () -> Unit = {},
 )
 
 /** Three pages, swiped horizontally: talk (default), history, settings. */
@@ -135,16 +123,10 @@ fun LuxApp(
     onDoubleTap: (() -> Unit)? = null,
     /** Changes whenever the talk page should come to the front. */
     showTalk: Int = 0,
-    /** Bezel while Lux speaks: +1 louder, -1 quieter. */
-    onVolume: (Int) -> Unit = {},
-    /** The user is reading a reply with the bezel: keep it on screen. */
-    onReading: () -> Unit = {},
     history: List<ConversationLog.Entry> = emptyList(),
     onClearHistory: () -> Unit = {},
-    /** The page on screen changed (0 = talk). */
     onPageChanged: (Int) -> Unit = {},
-    /** Volume feedback on the talk page: shown for a moment each time this changes. */
-    volumeShownAt: Long = 0L,
+    onTextInput: () -> Unit = {},
 ) {
     val pager = rememberPagerState(pageCount = { 3 })
     LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { onPageChanged(it) } }
@@ -154,11 +136,7 @@ fun LuxApp(
             // The bezel goes to the page on screen.
             HierarchicalFocusCoordinator(requiresFocus = { pager.currentPage == page }) {
                 when (page) {
-                    0 -> TalkPage(
-                        talk, level, happyAt, onTap, avatar, onVolume, onReading,
-                        volume = settings.volume, maxVolume = settings.maxVolume, volumeShownAt = volumeShownAt,
-                        onDoubleTap = onDoubleTap,
-                    )
+                    0 -> TalkPage(talk, level, happyAt, onTap, avatar, onDoubleTap = onDoubleTap, onTextInput = onTextInput)
                     1 -> HistoryPage(history, onClearHistory)
                     else -> SettingsPage(settings, actions)
                 }
@@ -185,23 +163,11 @@ fun TalkPage(
     happyAt: () -> Long,
     onTap: () -> Unit,
     avatar: AvatarArt,
-    onVolume: (Int) -> Unit = {},
-    onReading: () -> Unit = {},
-    volume: Int = 0,
-    maxVolume: Int = 15,
-    volumeShownAt: Long = 0L,
     /** Hardware video for Lux's clips; screenshot tests turn it off (no GPU). */
     video: Boolean = true,
     onDoubleTap: (() -> Unit)? = null,
+    onTextInput: () -> Unit = {},
 ) {
-    var showVolume by remember { mutableStateOf(false) }
-    LaunchedEffect(volumeShownAt) {
-        if (volumeShownAt > 0L) {
-            showVolume = true
-            delay(1_500)
-            showVolume = false
-        }
-    }
     // Battery: Lux moves only while it's doing something, or celebrating a reply.
     val lastHappy = happyAt()
     var celebrating by remember { mutableStateOf(false) }
@@ -225,7 +191,6 @@ fun TalkPage(
             list.animateScrollToItem(ui.chat.size) // the last line (item 0 is Lux)
         }
     }
-    var spin by remember { mutableStateOf(0f) }
     val focus = rememberActiveFocusRequester()
     BoxWithConstraints(
         Modifier
@@ -234,17 +199,9 @@ fun TalkPage(
                 detectTapGestures(onDoubleTap = onDoubleTap?.let { call -> { call() } }, onTap = { onTap() })
             }
             .onRotaryScrollEvent { e ->
-                // The bezel reads the conversation; while Lux speaks it sets the volume.
-                if (chatting && ui.mode != AvatarMode.SPEAKING) {
+                if (chatting) {
                     scrolledAt = android.os.SystemClock.elapsedRealtime()
                     scope.launch { list.scrollBy(e.verticalScrollPixels) }
-                    onReading()
-                } else {
-                    spin += e.verticalScrollPixels
-                    if (kotlin.math.abs(spin) >= BEZEL_STEP_PX) {
-                        onVolume(if (spin > 0) 1 else -1)
-                        spin = 0f
-                    }
                 }
                 true
             }
@@ -266,6 +223,7 @@ fun TalkPage(
             ) {
                 item {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        BackendLabel(ui.backendLabel, accent)
                         AvatarView(
                             avatar, ui.mode, level, happyAt, Modifier.size(side * 0.3f),
                             animate = animate, video = video,
@@ -274,6 +232,14 @@ fun TalkPage(
                     }
                 }
                 for (line in ui.chat) item { ChatBubble(line, accent) }
+                item {
+                    Chip(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        label = { Text("文字输入") },
+                        onClick = onTextInput,
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
+                }
             }
         } else {
             Column(
@@ -281,7 +247,8 @@ fun TalkPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                val avatarSize = side * (if (ui.notes.isNotEmpty()) 0.44f else 0.58f)
+                BackendLabel(ui.backendLabel, accent)
+                val avatarSize = side * (if (ui.notes.isNotEmpty()) 0.4f else 0.52f)
                 AvatarView(avatar, ui.mode, level, happyAt, Modifier.size(avatarSize), animate = animate, video = video)
                 Spacer(Modifier.height(4.dp))
                 Prompt(ui, accent)
@@ -295,27 +262,21 @@ fun TalkPage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Chip(
+                    modifier = Modifier.padding(top = 8.dp),
+                    label = { Text("文字输入") },
+                    onClick = onTextInput,
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
             }
         }
-        if (showVolume) {
-            // The volume as a ring round the edge (open at the bottom), and the level on top.
-            CircularProgressIndicator(
-                progress = if (maxVolume > 0) volume / maxVolume.toFloat() else 0f,
-                modifier = Modifier.fillMaxSize().padding(3.dp),
-                startAngle = 120f,
-                endAngle = 60f,
-                indicatorColor = accent,
-                trackColor = Color(0x33FFFFFF),
-                strokeWidth = 6.dp,
-            )
-            Text(
-                "Volume $volume/$maxVolume",
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp),
-                style = MaterialTheme.typography.caption1,
-                fontWeight = FontWeight.Medium,
-            )
-        }
     }
+}
+
+@Composable
+private fun BackendLabel(label: String, accent: Color) {
+    Text(label, style = MaterialTheme.typography.caption3, color = accent,
+        fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
 }
 
 @Composable
@@ -338,7 +299,7 @@ private fun ChatBubble(line: ChatLine, accent: Color) {
         contentAlignment = if (line.you) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Text(
-            if (line.from != null) "${line.from}: ${line.text}" else line.text,
+            if (line.from != null) "${line.from}：${line.text}" else line.text,
             style = if (line.you) MaterialTheme.typography.caption2 else MaterialTheme.typography.caption1,
             color = if (line.you) MaterialTheme.colors.onSurfaceVariant else MaterialTheme.colors.onBackground,
             modifier = Modifier
@@ -357,9 +318,6 @@ private val LIVELY = setOf(AvatarMode.LISTENING, AvatarMode.THINKING, AvatarMode
 /** How long Lux stays animated after a reply or message. */
 private const val CELEBRATE_MS = 8_000L
 
-/** Bezel movement that counts as one step (a Galaxy bezel click, or a bit of crown turn). */
-private const val BEZEL_STEP_PX = 30f
-
 /** After the user scrolls the chat by hand, new text stops pulling it down for this long. */
 private const val FOLLOW_AFTER_SCROLL_MS = 4_000L
 
@@ -374,11 +332,11 @@ fun HistoryPage(entries: List<ConversationLog.Entry>, onClear: () -> Unit) {
         }
     }
     ScalingLazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { ListHeader { Text("History") } }
+        item { ListHeader { Text("历史记录") } }
         if (entries.isEmpty()) {
             item {
                 Text(
-                    "Nothing yet. Tap Lux and ask something.",
+                    "还没有记录，点按头像问一句吧",
                     style = MaterialTheme.typography.caption2,
                     color = MaterialTheme.colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -395,20 +353,20 @@ fun HistoryPage(entries: List<ConversationLog.Entry>, onClear: () -> Unit) {
                     Text(
                         android.text.format.DateUtils.formatSameDayTime(
                             e.time, System.currentTimeMillis(), java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
-                        ).toString(),
+                        ).toString() + " · " + sourceLabel(e.from),
                         style = MaterialTheme.typography.caption3,
                         color = MaterialTheme.colors.onSurfaceVariant,
                     )
                     if (e.you != null) {
                         Text(
-                            "\u201c${e.you}\u201d",
+                            "「${e.you}」",
                             style = MaterialTheme.typography.caption2,
                             color = MaterialTheme.colors.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
                     }
                     Text(
-                        if (e.you == null && e.from != "Lux") "${e.from}: ${e.reply}" else e.reply,
+                        e.reply,
                         style = MaterialTheme.typography.body2,
                         textAlign = TextAlign.Center,
                     )
@@ -418,7 +376,7 @@ fun HistoryPage(entries: List<ConversationLog.Entry>, onClear: () -> Unit) {
         if (entries.isNotEmpty()) item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text(if (confirmClear) "Tap again to clear" else "Clear history") },
+                label = { Text(if (confirmClear) "再点一次清空" else "清空历史") },
                 onClick = {
                     if (confirmClear) {
                         confirmClear = false
@@ -433,6 +391,12 @@ fun HistoryPage(entries: List<ConversationLog.Entry>, onClear: () -> Unit) {
     }
 }
 
+private fun sourceLabel(from: String): String = when (from) {
+    "Lux", "Muse" -> "Muse"
+    "自定义 API" -> "自定义 API"
+    else -> from
+}
+
 @Composable
 fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
     var confirmRepair by remember { mutableStateOf(false) }
@@ -443,11 +407,30 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
         }
     }
     ScalingLazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { ListHeader { Text("Lux settings") } }
+        item { ListHeader { Text("设置") } }
+        item {
+            ToggleChip(
+                modifier = Modifier.fillMaxWidth(),
+                checked = ui.customBackend,
+                onCheckedChange = actions.onToggleBackend,
+                label = { Text("后端：${if (ui.customBackend) "自定义 API" else "Muse"}") },
+                secondaryLabel = { Text(if (ui.customBackend) "点按切回 Muse" else "点按切换到自定义 API") },
+                toggleControl = { Switch(checked = ui.customBackend) },
+            )
+        }
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Muse") },
+                label = { Text("自定义 API 设置") },
+                secondaryLabel = { Text(ui.customSummary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                onClick = actions.onCustomSettings,
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
+        item {
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Muse 连接") },
                 secondaryLabel = { Text(ui.link, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 onClick = actions.onReconnect,
                 colors = ChipDefaults.secondaryChipColors(),
@@ -460,9 +443,9 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
                 secondaryLabel = {
                     Text(
                         when {
-                            ui.tokenNeedsRepair -> "Changed: re-pair to use it"
-                            ui.tokenSet -> "Set \u2014 tap to change"
-                            else -> "Set it before pairing"
+                            ui.tokenNeedsRepair -> "已更改：重新配对后生效"
+                            ui.tokenSet -> "已设置，点按可更改"
+                            else -> "配对前先设置"
                         },
                     )
                 },
@@ -471,29 +454,10 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
             )
         }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = actions.onVolumeDown,
-                    colors = ButtonDefaults.secondaryButtonColors(),
-                    modifier = Modifier.size(ButtonDefaults.SmallButtonSize),
-                ) { Text("−") }
-                Text("Volume ${ui.volume}/${ui.maxVolume}", style = MaterialTheme.typography.caption1)
-                Button(
-                    onClick = actions.onVolumeUp,
-                    colors = ButtonDefaults.secondaryButtonColors(),
-                    modifier = Modifier.size(ButtonDefaults.SmallButtonSize),
-                ) { Text("+") }
-            }
-        }
-        item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Get my avatar") },
-                secondaryLabel = { Text("Asks Muse for its own") },
+                label = { Text("获取我的头像") },
+                secondaryLabel = { Text("让 Muse 把头像发到手表") },
                 onClick = actions.onGetAvatar,
                 colors = ChipDefaults.secondaryChipColors(),
             )
@@ -501,7 +465,7 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
         if (ui.canChangeAvatar) item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Avatar") },
+                label = { Text("头像") },
                 secondaryLabel = { Text(ui.avatarName) },
                 onClick = actions.onNextAvatar,
                 colors = ChipDefaults.secondaryChipColors(),
@@ -510,48 +474,10 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
         item {
             ToggleChip(
                 modifier = Modifier.fillMaxWidth(),
-                checked = ui.readAloud,
-                onCheckedChange = actions.onReadAloud,
-                label = { Text("Read replies aloud") },
-                secondaryLabel = { Text(if (ui.readAloud) "In the voice below" else "Off: read them on screen") },
-                toggleControl = { Switch(checked = ui.readAloud) },
-            )
-        }
-        item {
-            Chip(
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Voice") },
-                secondaryLabel = { Text("${ui.voice} \u2014 tap to change") },
-                onClick = actions.onNextVoice,
-                colors = ChipDefaults.secondaryChipColors(),
-            )
-        }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = { actions.onSpeechRate(ui.speechRate - 0.1f) },
-                    colors = ButtonDefaults.secondaryButtonColors(),
-                    modifier = Modifier.size(ButtonDefaults.SmallButtonSize),
-                ) { Text("\u2212") }
-                Text("Speed %.1f\u00d7".format(ui.speechRate), style = MaterialTheme.typography.caption1)
-                Button(
-                    onClick = { actions.onSpeechRate(ui.speechRate + 0.1f) },
-                    colors = ButtonDefaults.secondaryButtonColors(),
-                    modifier = Modifier.size(ButtonDefaults.SmallButtonSize),
-                ) { Text("+") }
-            }
-        }
-        item {
-            ToggleChip(
-                modifier = Modifier.fillMaxWidth(),
                 checked = ui.museMessages,
                 onCheckedChange = actions.onMuseMessages,
-                label = { Text("Messages from Muse") },
-                secondaryLabel = { Text(if (ui.museMessages) "Stays connected: uses battery" else "Off: saves battery") },
+                label = { Text("接收 Muse 消息") },
+                secondaryLabel = { Text(if (ui.museMessages) "保持连接，更耗电" else "已关，省电") },
                 toggleControl = { Switch(checked = ui.museMessages) },
             )
         }
@@ -560,8 +486,8 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
                 modifier = Modifier.fillMaxWidth(),
                 checked = ui.ownChat,
                 onCheckedChange = actions.onOwnChat,
-                label = { Text("Own chat in Muse") },
-                secondaryLabel = { Text(if (ui.ownChat) "Talks have their own chat" else "In your main Muse chat") },
+                label = { Text("手表独立对话") },
+                secondaryLabel = { Text(if (ui.ownChat) "手表对话单独成一个聊天" else "并入 Muse 主对话") },
                 toggleControl = { Switch(checked = ui.ownChat) },
             )
         }
@@ -570,16 +496,16 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
                 modifier = Modifier.fillMaxWidth(),
                 checked = ui.haptics,
                 onCheckedChange = actions.onHaptics,
-                label = { Text("Haptics") },
+                label = { Text("震动反馈") },
                 toggleControl = { Switch(checked = ui.haptics) },
             )
         }
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text(if (confirmRepair) "Tap again to confirm" else if (ui.paired) "Re-pair watch" else "Start pairing") },
+                label = { Text(if (confirmRepair) "再点一次确认" else if (ui.paired) "重新配对" else "开始配对") },
                 secondaryLabel = {
-                    Text(if (ui.paired) "Forgets this pairing" else "Add it in the Muse app")
+                    Text(if (ui.paired) "会忘记当前配对" else "在手机 Muse 应用里添加")
                 },
                 onClick = {
                     if (!ui.paired || confirmRepair) {
@@ -594,7 +520,7 @@ fun SettingsPage(ui: SettingsUi, actions: SettingsActions) {
         }
         item {
             Text(
-                "Lux Watch ${ui.version}",
+                "Muse 手表 ${ui.version}",
                 style = MaterialTheme.typography.caption3,
                 color = MaterialTheme.colors.onSurfaceVariant,
             )

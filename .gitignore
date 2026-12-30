@@ -21,3 +21,6 @@ libs/
 # OS
 .DS_Store
 .kotlin/
+
+# Local release output
+dist/

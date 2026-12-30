@@ -44,13 +44,12 @@ class LuxCommands(private val context: Context) : CommandHandler {
         val specs = listOf(
             CommandSpec(
                 name = NOTIFY,
-                description = "Show a message on the user's Galaxy Watch: it buzzes and shows the text, " +
-                    "and reads it aloud if they're looking at Lux. Use it for reminders, alerts and anything " +
+                description = "Show a message on the user's OPPO Watch X2: it buzzes and shows the text " +
+                    "(text only, never read aloud). Use it for reminders, alerts and anything " +
                     "the user asked to be told on their watch. Keep it short; the screen is small and round.",
                 required = listOf(CommandSpec.Param("text", "string", "The message, a sentence or two.")),
                 optional = listOf(
-                    CommandSpec.Param("title", "string", "A few words above the message. Default: Lux."),
-                    CommandSpec.Param("speak", "boolean", "Read it aloud when the user is looking at Lux. Default true."),
+                    CommandSpec.Param("title", "string", "A few words above the message. Default: Muse."),
                 ),
             ),
             CommandSpec(
@@ -61,14 +60,13 @@ class LuxCommands(private val context: Context) : CommandHandler {
                     "first 10 s are used; a white or plain light background is fine, the watch turns it " +
                     "black). Only idle is " +
                     "required; states without a clip use idle. The watch downloads the clips before it " +
-                    "answers, then prepares them (a minute or two) and shows them on its watch face and " +
-                    "talk screen.",
+                    "answers, then prepares them (a minute or two) and shows them on its talk screen.",
                 required = listOf(clip("idle", "the clip shown while idle and connecting")),
                 optional = listOf(
                     CommandSpec.Param("name", "string", "Your avatar's name, shown in the watch's settings."),
                     clip("listening", "the clip shown while the user is talking"),
                     clip("thinking", "the clip shown while you work on a reply"),
-                    clip("speaking", "the clip shown while your reply is read out"),
+                    clip("speaking", "the clip shown during a live call while you speak"),
                     clip("happy", "a short celebration, played once when something good happens"),
                     clip("error", "the clip shown when something went wrong"),
                 ),
@@ -78,7 +76,7 @@ class LuxCommands(private val context: Context) : CommandHandler {
                 name = DRAW_FILE,
                 description = "Show a picture on the user's watch, full screen until they tap it: the path " +
                     "of an image file on your computer (PNG, JPEG, WebP or GIF, up to 10 MB). The watch reads " +
-                    "it over its own connection to you. The screen is round, 450 by 450 pixels: keep what " +
+                    "it over its own connection to you. The screen is round, 466 by 466 pixels: keep what " +
                     "matters in the middle.",
                 required = listOf(CommandSpec.Param("path", "string", "Absolute path of the image file.")),
                 optional = listOf(CommandSpec.Param("caption", "string", "A few words shown under the picture.")),
@@ -87,7 +85,7 @@ class LuxCommands(private val context: Context) : CommandHandler {
             CommandSpec(
                 name = DRAW_URL,
                 description = "Show a picture from an HTTPS link on the user's watch, full screen until they " +
-                    "tap it (PNG, JPEG, WebP or GIF, up to 10 MB; round screen, 450 by 450 pixels).",
+                    "tap it (PNG, JPEG, WebP or GIF, up to 10 MB; round screen, 466 by 466 pixels).",
                 required = listOf(CommandSpec.Param("url", "string", "HTTPS link to the image.")),
                 optional = listOf(CommandSpec.Param("caption", "string", "A few words shown under the picture.")),
                 timeoutMs = 60_000,
@@ -118,15 +116,14 @@ class LuxCommands(private val context: Context) : CommandHandler {
     private suspend fun notify(params: String): CommandResult {
         val text = CommandParams.string(params, "text")?.trim().orEmpty()
         if (text.isEmpty()) return CommandResult.Error("text is required")
-        val title = CommandParams.string(params, "title")?.trim()?.takeIf { it.isNotEmpty() } ?: "Lux"
-        val speak = CommandParams.bool(params, "speak") ?: true
+        val title = CommandParams.string(params, "title")?.trim()?.takeIf { it.isNotEmpty() } ?: "Muse"
         withContext(Dispatchers.Main) {
             LuxRuntime.history(context).add(ConversationLog.Entry(System.currentTimeMillis(), null, text, title))
         }
-        val shownInApp = withContext(Dispatchers.Main) { LuxRuntime.deliverMessage(title, text, speak) }
+        val shownInApp = withContext(Dispatchers.Main) { LuxRuntime.deliverMessage(title, text) }
         if (shownInApp) return CommandResult.Ok("""{"shown":true,"where":"app"}""")
         if (!postNotification(title, text)) {
-            return CommandResult.Error("notifications from Lux are turned off on the watch")
+            return CommandResult.Error("notifications from the watch app are turned off")
         }
         return CommandResult.Ok("""{"shown":true,"where":"notification"}""")
     }
@@ -139,7 +136,7 @@ class LuxCommands(private val context: Context) : CommandHandler {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Messages from Muse", NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(CHANNEL, "Muse 消息", NotificationManager.IMPORTANCE_HIGH),
             )
         }
         val open = PendingIntent.getActivity(
@@ -172,7 +169,7 @@ class LuxCommands(private val context: Context) : CommandHandler {
         val urls = ClipImporter.STATES.mapNotNull { state ->
             CommandParams.string(params, state)?.trim()?.takeIf { it.isNotEmpty() }?.let { state to it }
         }.toMap()
-        val name = CommandParams.string(params, "name")?.trim()?.take(24)?.takeIf { it.isNotEmpty() } ?: "My Muse"
+        val name = CommandParams.string(params, "name")?.trim()?.take(24)?.takeIf { it.isNotEmpty() } ?: "我的 Muse"
         val clips = try {
             importAvatar(name, urls)
         } catch (e: ClipImporter.ImportError) {
@@ -200,13 +197,13 @@ class LuxCommands(private val context: Context) : CommandHandler {
             val message = try {
                 importer.build(name, clips)
                 withContext(Dispatchers.Main) { LuxRuntime.avatarImported(context, name) }
-                "$name is on your watch now."
+                "$name 已到手表上"
             } catch (e: Exception) {
                 Log.w(TAG, "avatar import failed", e)
-                "Couldn't use the avatar clips: ${e.message ?: "unknown error"}"
+                "头像没装上：${e.message ?: "未知错误"}"
             }
             withContext(Dispatchers.Main) {
-                if (!LuxRuntime.deliverMessage("Lux", message, speak = false)) postNotification("Lux", message)
+                if (!LuxRuntime.deliverMessage("Muse", message)) postNotification("Muse", message)
             }
         }
         return clips.keys.toList()
@@ -232,13 +229,13 @@ class LuxCommands(private val context: Context) : CommandHandler {
             ?: return CommandResult.Error("not a picture the watch can show")
         withContext(Dispatchers.Main) {
             LuxRuntime.history(context).add(
-                ConversationLog.Entry(System.currentTimeMillis(), null, caption ?: "(a picture)", "Muse"),
+                ConversationLog.Entry(System.currentTimeMillis(), null, caption ?: "（一张图片）", "Muse"),
             )
         }
         val shown = withContext(Dispatchers.Main) { LuxRuntime.deliverImage(bitmap, caption) }
         if (shown) return CommandResult.Ok("""{"shown":true,"where":"app","width":${bitmap.width},"height":${bitmap.height}}""")
-        if (!postNotification("Muse", caption ?: "Sent you a picture", bitmap)) {
-            return CommandResult.Error("notifications from Lux are turned off on the watch")
+        if (!postNotification("Muse", caption ?: "给你发了一张图片", bitmap)) {
+            return CommandResult.Error("notifications from the watch app are turned off")
         }
         return CommandResult.Ok("""{"shown":true,"where":"notification"}""")
     }

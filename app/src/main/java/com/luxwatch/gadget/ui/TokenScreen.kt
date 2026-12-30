@@ -62,24 +62,24 @@ fun TokenScreen(ui: TokenUi, actions: TokenActions) {
     when (ui.stage) {
         TokenUi.Stage.WAITING -> Waiting(ui, actions)
         TokenUi.Stage.CONFIRM -> Centered {
-            Caption("Got a token ending in")
+            Caption("收到一个 token，结尾是")
             Text(
                 ui.tail,
                 style = MaterialTheme.typography.title1,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(vertical = 2.dp),
             )
-            Caption("Same as on your phone?")
+            Caption("和手机上的一样吗？")
             Row(
                 Modifier.fillMaxWidth().padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             ) {
-                Button(onClick = actions.onReject, colors = ButtonDefaults.secondaryButtonColors()) { Text("No") }
-                Button(onClick = actions.onSave) { Text("Save") }
+                Button(onClick = actions.onReject, colors = ButtonDefaults.secondaryButtonColors()) { Text("不是") }
+                Button(onClick = actions.onSave) { Text("保存") }
             }
         }
         TokenUi.Stage.SAVED -> Centered {
-            Text("Token saved", style = MaterialTheme.typography.title3, color = MaterialTheme.colors.primary)
+            Text("Token 已保存", style = MaterialTheme.typography.title3, color = MaterialTheme.colors.primary)
         }
     }
 }
@@ -89,12 +89,12 @@ fun TokenScreen(ui: TokenUi, actions: TokenActions) {
 private fun Waiting(ui: TokenUi, actions: TokenActions) {
     // ScalingLazyColumn centres item 1 at first: the QR code.
     ScalingLazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { Caption("Scan with your phone") }
+        item { Caption("用手机扫码") }
         item { Qr(TOKEN_PAGE_URL) }
-        item { Caption("Paste your token on that page and tap Send") }
+        item { Caption("在打开的页面粘贴 token 并点发送") }
         item {
             Text(
-                ui.note ?: "Waiting for your phone\u2026",
+                ui.note ?: "正在等手机发送…",
                 style = MaterialTheme.typography.caption2,
                 color = if (ui.note != null) MaterialTheme.colors.error else MaterialTheme.colors.primary,
                 textAlign = TextAlign.Center,
@@ -105,8 +105,8 @@ private fun Waiting(ui: TokenUi, actions: TokenActions) {
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Type it instead") },
-                secondaryLabel = { Text("Or paste with the phone's keyboard") },
+                label = { Text("手动输入") },
+                secondaryLabel = { Text("用手表键盘输入 token") },
                 onClick = actions.onTypeInstead,
                 colors = ChipDefaults.secondaryChipColors(),
             )
@@ -114,7 +114,7 @@ private fun Waiting(ui: TokenUi, actions: TokenActions) {
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Close") },
+                label = { Text("返回") },
                 onClick = actions.onClose,
                 colors = ChipDefaults.secondaryChipColors(),
             )

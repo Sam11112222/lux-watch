@@ -174,6 +174,30 @@ class GadgetStorage(context: Context) {
     /** The part of a token gadgets.muse.ai shows (its first 12 characters), or "none". */
     private fun tokenHint(token: String?): String = token?.take(12) ?: "none"
 
+    // ---- backend choice + custom OpenAI-compatible API (Key encrypted at rest) ----
+
+    var customBackend: Boolean
+        get() = prefs.getBoolean("backend_custom", false)
+        set(value) { prefs.edit().putBoolean("backend_custom", value).apply() }
+
+    var customConfig: CustomApiConfig
+        get() = CustomApiConfig(
+            baseUrl = prefs.getString("custom_base_url", "") ?: "",
+            apiKey = prefs.getString("custom_api_key", "") ?: "",
+            model = prefs.getString("custom_model", "") ?: "",
+            transcribeUrl = prefs.getString("custom_transcribe_url", "") ?: "",
+            transcribeModel = prefs.getString("custom_transcribe_model", "whisper-1") ?: "whisper-1",
+        )
+        set(value) {
+            prefs.edit()
+                .putString("custom_base_url", value.baseUrl)
+                .putString("custom_api_key", value.apiKey)
+                .putString("custom_model", value.model)
+                .putString("custom_transcribe_url", value.transcribeUrl)
+                .putString("custom_transcribe_model", value.transcribeModel)
+                .apply()
+        }
+
     companion object {
         const val DEFAULT_NOISE_HOST = "hatch.metaaivm.com"
         private val MAC_RE = Regex("[0-9a-f]{2}(:[0-9a-f]{2}){5}")

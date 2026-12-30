@@ -56,9 +56,9 @@ class TokenReceiver(
     /** Throws if Bluetooth or its permissions are missing. */
     fun start() {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter = manager.adapter ?: throw IllegalStateException("Bluetooth not available")
-        val adv = adapter.bluetoothLeAdvertiser ?: throw IllegalStateException("Bluetooth is off")
-        val gatt = manager.openGattServer(context, callback) ?: throw IllegalStateException("Could not open GATT server")
+        val adapter = manager.adapter ?: throw IllegalStateException("蓝牙不可用")
+        val adv = adapter.bluetoothLeAdvertiser ?: throw IllegalStateException("蓝牙没开")
+        val gatt = manager.openGattServer(context, callback) ?: throw IllegalStateException("打不开蓝牙服务")
         val service = BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply {
             addCharacteristic(
                 BluetoothGattCharacteristic(
@@ -78,7 +78,7 @@ class TokenReceiver(
         }
         if (!gatt.addService(service)) {
             gatt.close()
-            throw IllegalStateException("Could not add GATT service")
+            throw IllegalStateException("蓝牙服务启动失败")
         }
         server = gatt
         advertiser = adv
@@ -107,7 +107,7 @@ class TokenReceiver(
                     main.post { if (server != null) advertise(withName = false) }
                 } else {
                     Log.e(TAG, "advertise failed: $errorCode")
-                    main.post { onError("Bluetooth error $errorCode") }
+                    main.post { onError("蓝牙出错（$errorCode）") }
                 }
             }
         }
@@ -115,7 +115,7 @@ class TokenReceiver(
         try {
             advertiser?.startAdvertising(settings, data, scanResponse, cb)
         } catch (e: SecurityException) {
-            onError("Bluetooth permission needed")
+            onError("需要蓝牙权限")
         }
     }
 

@@ -9,11 +9,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.luxwatch.gadget"
-        minSdk = 30 // Wear OS 3.0 (Galaxy Watch 4 launched on 3)
+        applicationId = "com.sam.musewatchx2"
+        minSdk = 30 // OPPO Watch X2 China: Android 11 / SDK 30
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = 100
+        versionName = "1.0.0-x2"
     }
 
     buildTypes {
@@ -21,7 +21,6 @@ android {
             isMinifyEnabled = false
         }
         debug {
-            applicationIdSuffix = ".debug"
         }
         // What goes on the watch: shrunk and optimised by R8 and not debuggable
         // (Compose runs several times faster, and its baseline profiles apply),
@@ -29,7 +28,6 @@ android {
         // build and keeps the pairing.
         create("optimized") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".debug"
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
@@ -68,21 +66,12 @@ dependencies {
     // it on Wear OS 3) and coroutines-core as api dependencies.
     implementation(project(":gadget"))
 
-    // Wear OS Compose UI
+    // Wear Compose UI (bundled library; no Wear OS system service needed)
     implementation("androidx.wear.compose:compose-material:1.4.0")
     implementation("androidx.wear.compose:compose-foundation:1.4.0")
     implementation("androidx.compose.ui:ui-tooling-preview:1.7.0")
     implementation("androidx.activity:activity-compose:1.9.2")
 
-    // Tile + complication
-    implementation("androidx.wear.tiles:tiles:1.4.0")
-    // ListenableFuture helper for the Tile (tiles only has it at runtime scope).
-    implementation("androidx.concurrent:concurrent-futures:1.1.0")
-    implementation("androidx.wear.watchface:watchface-complications-data-source:1.2.0")
-    implementation("androidx.wear.watchface:watchface:1.2.0")
-    implementation("androidx.wear.watchface:watchface-complications-rendering:1.2.0")
-    implementation("androidx.wear.watchface:watchface-editor:1.2.0")
-    implementation("androidx.wear:wear-input:1.1.0")
     // QR code for the "Send token to watch" page (encoder only after R8).
     implementation("com.google.zxing:core:3.5.3")
 

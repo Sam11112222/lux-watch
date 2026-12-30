@@ -15,9 +15,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.min
 
 /**
- * One Muse connection for the whole process, shared by the talk screen and the
- * watch face. While Lux is the watch face the process stays alive, so the
- * connection is warmed up when the screen turns on (before you tap).
+ * One Muse connection for the whole process, shared by the talk screen.
+ * The connection is warmed up when the app opens (before you tap).
  *
  * With "Messages from Muse" on it stays connected and reconnects on its own,
  * so Muse can reach the watch (watch.notify); off (the default), it
@@ -39,11 +38,8 @@ object LuxRuntime {
     @Volatile var messageAt = 0L
         private set
 
-    /**
-     * Set by the talk screen while it's showing: shows (and maybe speaks) a
-     * message from Muse and returns true, or false if it can't right now.
-     */
-    var onMessage: ((title: String, text: String, speak: Boolean) -> Boolean)? = null
+    /** Set by the talk screen: shows a message from Muse as text. */
+    var onMessage: ((title: String, text: String) -> Boolean)? = null
 
     /** elapsedRealtime when an avatar import last started (by command or from a reply). */
     @Volatile var avatarImportAt = 0L
@@ -172,23 +168,18 @@ object LuxRuntime {
         }
     }
 
-    /** Set by the watch face: redraw now (it otherwise redraws once a minute while still). */
-    var onFaceNudge: (() -> Unit)? = null
-
     /** Set by the talk screen while it's showing: shows a picture from Muse, true if it did. */
     var onImage: ((android.graphics.Bitmap, String?) -> Boolean)? = null
 
     /** A picture from Muse (display.draw_file / draw_url). Returns true if the talk screen showed it. */
     fun deliverImage(bitmap: android.graphics.Bitmap, caption: String?): Boolean {
         messageAt = SystemClock.elapsedRealtime()
-        onFaceNudge?.invoke()
         return onImage?.invoke(bitmap, caption) == true
     }
 
     /** A message from Muse (watch.notify). Returns true if the talk screen showed it. */
-    fun deliverMessage(title: String, text: String, speak: Boolean): Boolean {
+    fun deliverMessage(title: String, text: String): Boolean {
         messageAt = SystemClock.elapsedRealtime()
-        onFaceNudge?.invoke()
-        return onMessage?.invoke(title, text, speak) == true
+        return onMessage?.invoke(title, text) == true
     }
 }

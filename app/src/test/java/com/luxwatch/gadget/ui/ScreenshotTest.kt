@@ -30,7 +30,7 @@ import java.io.FileOutputStream
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w225dp-h225dp-round-xhdpi")
+@Config(sdk = [34], qualifiers = "w233dp-h233dp-round-xhdpi")
 class ScreenshotTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
@@ -65,17 +65,17 @@ class ScreenshotTest {
             video = false, // Robolectric has no GPU for the TextureView
         )
 
-    @Test fun idle() = shoot("1-idle") { talk(TalkUi(AvatarMode.IDLE, "Tap to talk · double-tap to call", null)) }
+    @Test fun idle() = shoot("1-idle") { talk(TalkUi(AvatarMode.IDLE, "点按说话 · 双击通话", null)) }
 
     @Test fun listening() = shoot("2-listening") {
-        talk(TalkUi(AvatarMode.LISTENING, "Listening…", null), level = 0.6f)
+        talk(TalkUi(AvatarMode.LISTENING, "正在听…", null), level = 0.6f)
     }
 
     // The reply streams into the chat while Muse is still writing it.
     @Test fun thinking() = shoot("3-thinking") {
         talk(
             TalkUi(
-                AvatarMode.THINKING, "Thinking…", "Tomorrow looks mostly sunny",
+                AvatarMode.THINKING, "正在思考…", "Tomorrow looks mostly sunny",
                 chat = listOf(
                     ChatLine(you = true, text = "what's the weather tomorrow"),
                     ChatLine(you = false, text = "Tomorrow looks mostly sunny"),
@@ -87,7 +87,7 @@ class ScreenshotTest {
     @Test fun speaking() = shoot("4-chat") {
         talk(
             TalkUi(
-                AvatarMode.IDLE, "Tap to talk · double-tap to call",
+                AvatarMode.IDLE, "点按说话 · 双击通话",
                 "Tomorrow looks mostly sunny with a high of 18° and a light breeze in the afternoon.",
                 chat = listOf(
                     ChatLine(you = true, text = "what's the weather tomorrow"),
@@ -100,20 +100,7 @@ class ScreenshotTest {
     @Test fun error() = shoot("5-error") { talk(TalkUi(AvatarMode.ERROR, "No reply from Muse", null, isError = true)) }
 
     @Test fun unpaired() = shoot("6-unpaired") {
-        talk(TalkUi(AvatarMode.IDLE, "Not paired yet", null, notes = listOf("Add me in the Muse app", "SDK token set")))
-    }
-
-    @Test fun volume() = shoot("9-volume") {
-        TalkPage(
-            TalkUi(AvatarMode.IDLE, "Tap to talk", null),
-            level = { 0f },
-            happyAt = { 0L },
-            onTap = {},
-            avatar = AvatarCatalog.all(compose.activity).first(),
-            volume = 9,
-            maxVolume = 15,
-            volumeShownAt = 1L,
-        )
+        talk(TalkUi(AvatarMode.IDLE, "还没配对", null, notes = listOf("在手机 Muse 应用里添加这块手表", "SDK token 已设置")))
     }
 
     @Test fun history() = shoot("8-history") {
@@ -130,10 +117,10 @@ class ScreenshotTest {
     @Test fun settings() = shoot("7-settings") {
         SettingsPage(
             SettingsUi(
-                paired = true, link = "Connected", tokenSet = true, haptics = true, version = "0.1.0",
+                paired = true, link = "已连接", tokenSet = true, haptics = true, version = "0.1.0",
                 avatarName = "Lux", canChangeAvatar = true,
             ),
-            SettingsActions({}, {}, {}, {}, {}),
+            SettingsActions({}, {}, {}),
         )
     }
 
@@ -151,7 +138,7 @@ class ScreenshotTest {
     @Test fun call() = shoot("12-call") {
         talk(
             TalkUi(
-                AvatarMode.SPEAKING, "Tap to interrupt", "About seven minutes for a jammy yolk, then straight into cold water.",
+                AvatarMode.SPEAKING, "点按打断", "About seven minutes for a jammy yolk, then straight into cold water.",
                 chat = listOf(
                     ChatLine(you = true, text = "how long do I boil an egg"),
                     ChatLine(you = false, text = "About seven minutes for a jammy yolk, then straight into cold water."),
